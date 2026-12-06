@@ -195,6 +195,12 @@ func writeAuthError(w http.ResponseWriter, status int, msg string) {
 	_, _ = w.Write([]byte(`{"error":"` + msg + `"}`))
 }
 
+// ContextWithAPIKey marks a request as made with the platform's API key, as
+// Auth does for a valid X-API-Key; handlers' tests use it.
+func ContextWithAPIKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, contextKeyUserID, "api-key")
+}
+
 // UserIDFromContext returns the user_id value from context (for logging/audit).
 func UserIDFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(contextKeyUserID).(string); ok {

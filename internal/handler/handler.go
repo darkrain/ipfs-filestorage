@@ -257,7 +257,8 @@ func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Валидация типа
-	if err := validateFile(header.Filename, header.Header.Get("Content-Type"), h.cfg); err != nil {
+	if err := validateFile(header.Filename, header.Header.Get("Content-Type"), h.cfg); err != nil &&
+		!(middleware.IsAPIKey(r.Context()) && validateServiceFile(header.Filename, header.Header.Get("Content-Type"), h.cfg) == nil) {
 		writeUploadError(w, r, http.StatusBadRequest, "unsupported_file_type", map[string]any{
 			"allowed_extensions": h.cfg.Upload.AllowedExtensions,
 		})
