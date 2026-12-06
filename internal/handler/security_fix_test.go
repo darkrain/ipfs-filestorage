@@ -35,6 +35,29 @@ func TestStoredFilesNeverRunAsPages(t *testing.T) {
 	}
 }
 
+func TestADownloadKeepsItsUploadedName(t *testing.T) {
+	for name, want := range map[string]string{
+		"case.pdf":              `attachment; filename=case.pdf`,
+		"../../etc/passwd":      `attachment; filename=passwd`,
+		"отчёт.xlsx":            `attachment; filename*=utf-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.xlsx`,
+		"a\"b\r\nX-Evil: 1.csv": `attachment; filename="abX-Evil: 1.csv"`,
+		"":                      `attachment`,
+	} {
+		w := httptest.NewRecorder()
+		setUserFileHeaders(w, "application/pdf")
+		nameDownload(w, name)
+		if got := w.Header().Get("Content-Disposition"); got != want {
+			t.Fatalf("%q: %q, want %q", name, got, want)
+		}
+	}
+	w := httptest.NewRecorder()
+	setUserFileHeaders(w, "image/png")
+	nameDownload(w, "photo.png")
+	if got := w.Header().Get("Content-Disposition"); got != "" {
+		t.Fatalf("a picture opens in place, got %q", got)
+	}
+}
+
 func TestDeletingAFileNeedsTheServerKey(t *testing.T) {
 	h := &Handler{}
 	w := httptest.NewRecorder()
