@@ -724,10 +724,14 @@ func setUserFileHeaders(w http.ResponseWriter, contentType string) {
 
 // nameDownload gives a downloaded file the name it was uploaded with, asked
 // for as ?name= (a partner's case.pdf, not its CID; theGHub1/docs#308). It
-// only names a download: a file that opens in place stays as it is, and the
-// name is cut to a plain base name.
+// only names a download: a picture or a video that opens in place stays as it
+// is, and the name is cut to a plain base name. A named text file (a csv is
+// stored as text/plain) is a document, so it downloads too instead of opening
+// as text in a tab.
 func nameDownload(w http.ResponseWriter, name string) {
-	if w.Header().Get("Content-Disposition") != "attachment" {
+	disposition := w.Header().Get("Content-Disposition")
+	textFile := disposition == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(w.Header().Get("Content-Type"))), "text/plain")
+	if disposition != "attachment" && !textFile {
 		return
 	}
 	name = strings.Map(func(r rune) rune {

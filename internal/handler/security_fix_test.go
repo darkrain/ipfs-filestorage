@@ -56,6 +56,20 @@ func TestADownloadKeepsItsUploadedName(t *testing.T) {
 	if got := w.Header().Get("Content-Disposition"); got != "" {
 		t.Fatalf("a picture opens in place, got %q", got)
 	}
+	w = httptest.NewRecorder()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	setUserFileHeaders(w, "text/plain; charset=utf-8")
+	nameDownload(w, "traffic.csv")
+	if got := w.Header().Get("Content-Disposition"); got != `attachment; filename=traffic.csv` {
+		t.Fatalf("a named csv opened in place: %q", got)
+	}
+	w = httptest.NewRecorder()
+	w.Header().Set("Content-Type", "text/plain")
+	setUserFileHeaders(w, "text/plain")
+	nameDownload(w, "")
+	if got := w.Header().Get("Content-Disposition"); got != "" {
+		t.Fatalf("an unnamed text file changed: %q", got)
+	}
 }
 
 func TestDeletingAFileNeedsTheServerKey(t *testing.T) {
