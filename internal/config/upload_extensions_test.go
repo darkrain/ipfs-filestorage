@@ -31,4 +31,18 @@ func TestDefaultUploadExtensionsAreWhatTheAppUploads(t *testing.T) {
 			t.Errorf("%s is accepted by default", mime)
 		}
 	}
+	// Spreadsheets are the API key's alone (docs#308): not among what a
+	// session uploads.
+	for _, ext := range []string{"xlsx", "csv"} {
+		if allowed[ext] {
+			t.Errorf("%s is accepted from a session by default", ext)
+		}
+	}
+	service := map[string]bool{}
+	for _, ext := range cfg.Upload.ServiceExtensions {
+		service[ext] = true
+	}
+	if !service["xlsx"] || !service["csv"] || len(service) != 2 {
+		t.Errorf("service extensions: %v", cfg.Upload.ServiceExtensions)
+	}
 }

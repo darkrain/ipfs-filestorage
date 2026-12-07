@@ -86,6 +86,22 @@ type UploadConfig struct {
 	DailyBytesPerSession int64
 	AllowedExtensions    []string
 	AllowedMimeTypes     map[string]bool
+	// ServiceExtensions are taken from the platform's API key only, never
+	// from a user's session: the attachments of a partner's application -
+	// spreadsheets - which the API uploads for a visitor without an account
+	// and lets only the administrators read (theGHub1/docs#308).
+	ServiceExtensions []string
+}
+
+// DefaultServiceUploadExtensions are the files only the API's key uploads.
+var DefaultServiceUploadExtensions = []string{"xlsx", "csv"}
+
+// ServiceUploadMimeTypes are the types the service extensions come with.
+var ServiceUploadMimeTypes = map[string]bool{
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": true,
+	"text/csv":                 true,
+	"text/csv; charset=utf-8":  true,
+	"application/octet-stream": true,
 }
 
 type ImageVariant struct {
@@ -279,6 +295,7 @@ func Load() *Config {
 			MaxRequestSize:       getEnvInt64("UPLOAD_MAX_REQUEST_SIZE", 0),
 			DailyBytesPerSession: getEnvInt64("UPLOAD_DAILY_BYTES_PER_SESSION", 4*1024*1024*1024),
 			AllowedExtensions:    getEnvSlice("UPLOAD_ALLOWED_EXTENSIONS", DefaultUploadExtensions),
+			ServiceExtensions:    getEnvSlice("UPLOAD_SERVICE_EXTENSIONS", DefaultServiceUploadExtensions),
 			AllowedMimeTypes: map[string]bool{
 				"image/png":  true,
 				"image/jpeg": true,

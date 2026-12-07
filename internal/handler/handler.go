@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
@@ -257,7 +258,8 @@ func (h *Handler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Валидация типа
-	if err := validateFile(header.Filename, header.Header.Get("Content-Type"), h.cfg); err != nil {
+	if err := validateFile(header.Filename, header.Header.Get("Content-Type"), h.cfg); err != nil &&
+		!(middleware.IsAPIKey(r.Context()) && validateServiceFile(header.Filename, header.Header.Get("Content-Type"), h.cfg) == nil) {
 		writeUploadError(w, r, http.StatusBadRequest, "unsupported_file_type", map[string]any{
 			"allowed_extensions": h.cfg.Upload.AllowedExtensions,
 		})
@@ -696,6 +698,7 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, cid string, 
 
 	w.Header().Set("Content-Type", contentType)
 	setUserFileHeaders(w, contentType)
+	nameDownload(w, r.URL.Query().Get("name"))
 	w.Header().Set("Cache-Control", protectedMediaCacheControl(decision.Managed))
 	setCachedFileLength(w, reader)
 	w.WriteHeader(http.StatusOK)
@@ -716,6 +719,36 @@ func setUserFileHeaders(w http.ResponseWriter, contentType string) {
 	if !inlineSafeContentType(contentType) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment")
+	}
+}
+
+// nameDownload gives a downloaded file the name it was uploaded with, asked
+// for as ?name= (a partner's case.pdf, not its CID; theGHub1/docs#308). It
+// only names a download: a picture or a video that opens in place stays as it
+// is, and the name is cut to a plain base name. A named text file (a csv is
+// stored as text/plain) is a document, so it downloads too instead of opening
+// as text in a tab.
+func nameDownload(w http.ResponseWriter, name string) {
+	disposition := w.Header().Get("Content-Disposition")
+	textFile := disposition == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(w.Header().Get("Content-Type"))), "text/plain")
+	if disposition != "attachment" && !textFile {
+		return
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '"' {
+			return -1
+		}
+		return r
+	}, filepath.Base(strings.ReplaceAll(name, "\\", "/")))
+	name = strings.TrimSpace(name)
+	if runes := []rune(name); len(runes) > 120 {
+		name = string(runes[:120])
+	}
+	if name == "" || name == "." || name == ".." {
+		return
+	}
+	if value := mime.FormatMediaType("attachment", map[string]string{"filename": name}); value != "" {
+		w.Header().Set("Content-Disposition", value)
 	}
 }
 
