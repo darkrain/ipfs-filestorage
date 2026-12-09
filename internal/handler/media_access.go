@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/borg001/ipfs-filestorage/internal/config"
 	"github.com/borg001/ipfs-filestorage/internal/mediagrant"
+	"github.com/borg001/ipfs-filestorage/internal/ttlcache"
 )
 
 var errMediaAccessDenied = errors.New("media access denied")
@@ -58,6 +60,10 @@ type mediaAccessResolver struct {
 	// it answer a blurred decision with the locators of the file
 	// (theGHub1/docs#152). Nil without media grant keys.
 	callerProof func() string
+	// linkCache keeps allowed link decisions for linkCacheTTL; nil asks the
+	// policy on every request.
+	linkCache    *ttlcache.Cache[mediaDeliveryDecision]
+	linkCacheTTL time.Duration
 }
 
 // policyCallerProof seals a proof with the media grant keys and renews it
@@ -108,7 +114,12 @@ func newMediaAccessResolver(cfg config.MediaAccessConfig) *mediaAccessResolver {
 	if timeout <= 0 {
 		timeout = 2500 * time.Millisecond
 	}
-	return &mediaAccessResolver{cidEndpoint: cidEndpoint, linkEndpoint: linkEndpoint, client: &http.Client{Timeout: timeout}}
+	resolver := &mediaAccessResolver{cidEndpoint: cidEndpoint, linkEndpoint: linkEndpoint, client: &http.Client{Timeout: timeout}}
+	if cfg.LinkCacheTTL > 0 {
+		resolver.linkCache = ttlcache.New[mediaDeliveryDecision](cfg.LinkCacheMaxEntries)
+		resolver.linkCacheTTL = cfg.LinkCacheTTL
+	}
+	return resolver
 }
 
 // Resolve requires an explicit policy for every resource, including
@@ -196,6 +207,37 @@ func (r *mediaAccessResolver) resolve(ctx context.Context, source *http.Request,
 		}
 	}
 
+	if mediaLink != "" && r.linkCache != nil {
+		return r.linkCache.Fetch(ctx, linkDecisionKey(req), func(detached context.Context) (mediaDeliveryDecision, time.Duration, error) {
+			decision, err := r.ask(req.WithContext(detached))
+			if err != nil || decision.Mode == mediaDeliveryDeny {
+				return decision, 0, err
+			}
+			return decision, r.linkCacheTTL, nil
+		})
+	}
+	return r.ask(req)
+}
+
+// linkDecisionKey names everything the policy's answer for a link depends on
+// in the request: the link (in the URL), the viewer's credential and whether
+// the storage proved itself (the policy then returns the file's locators).
+// The proof's own value rotates and is not part of the answer.
+func linkDecisionKey(req *http.Request) ttlcache.Key {
+	h := sha256.New()
+	h.Write([]byte(req.URL.String()))
+	h.Write([]byte{0})
+	h.Write([]byte(req.Header.Get("Authorization")))
+	if req.Header.Get(mediagrant.PolicyCallerHeader) != "" {
+		h.Write([]byte{0, 1})
+	}
+	var key ttlcache.Key
+	h.Sum(key[:0])
+	return key
+}
+
+// ask sends one policy request and reads its decision.
+func (r *mediaAccessResolver) ask(req *http.Request) (mediaDeliveryDecision, error) {
 	response, err := r.client.Do(req)
 	if err != nil {
 		return mediaDeliveryDecision{}, fmt.Errorf("request media policy: %w", err)

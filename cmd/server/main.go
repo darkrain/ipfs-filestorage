@@ -70,6 +70,10 @@ func main() {
 	} else {
 		log.Println("[AUTH] No Lua script configured — static API keys only")
 	}
+	if cfg.MediaAccess.LinkCacheTTL > 0 {
+		log.Printf("[MEDIA] link policy cache on (ttl=%s, maxEntries=%d)",
+			cfg.MediaAccess.LinkCacheTTL, cfg.MediaAccess.LinkCacheMaxEntries)
+	}
 
 	mux := http.NewServeMux()
 

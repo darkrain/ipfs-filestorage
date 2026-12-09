@@ -263,6 +263,11 @@ type MediaAccessConfig struct {
 	// back to URL for single-endpoint deployments.
 	LinkURL   string
 	TimeoutMs int
+	// LinkCacheTTL keeps an allowed answer for a link, a credential and the
+	// storage's caller proof (0 = off). Refusals and errors are never kept.
+	LinkCacheTTL time.Duration
+	// LinkCacheMaxEntries bounds that cache (least recently used goes first).
+	LinkCacheMaxEntries int
 }
 
 // RateLimitConfig — настройки rate limiting.
@@ -397,6 +402,9 @@ func Load() *Config {
 			URL:            getEnv("MEDIA_ACCESS_URL", ""),
 			LinkURL:        getEnv("MEDIA_LINK_ACCESS_URL", ""),
 			TimeoutMs:      clampInt(getEnvInt("MEDIA_ACCESS_TIMEOUT_MS", 2500), 100, 30000),
+
+			LinkCacheTTL:        getEnvDuration("MEDIA_LINK_CACHE_TTL", 0),
+			LinkCacheMaxEntries: getEnvInt("MEDIA_LINK_CACHE_MAX_ENTRIES", 50000),
 		},
 		MediaGrants: MediaGrantConfig{
 			Enabled:   getEnvBool("MEDIA_GRANTS_ENABLED", false),

@@ -1,15 +1,13 @@
 package lua
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"net/http"
 	"sort"
-	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
+	"github.com/borg001/ipfs-filestorage/internal/ttlcache"
 )
 
 // HTTPCacheOptions turns on a short-lived cache for the GET calls the script
@@ -30,7 +28,7 @@ type HTTPCacheOptions struct {
 }
 
 // DefaultHTTPCacheMaxEntries applies when HTTPCacheOptions.MaxEntries is unset.
-const DefaultHTTPCacheMaxEntries = 10000
+const DefaultHTTPCacheMaxEntries = ttlcache.DefaultMaxEntries
 
 // maxCachedBody skips caching larger responses: an auth answer is small, and
 // the bound keeps MaxEntries a memory bound too.
@@ -44,46 +42,27 @@ type httpResponse struct {
 	header http.Header
 }
 
-type cacheEntry struct {
-	key     [sha256.Size]byte
-	resp    *httpResponse
-	expires time.Time
-}
-
-// responseCache is an LRU of upstream answers keyed by a hash of the method,
-// the URL and the headers the script sent. Keys never hold the token itself.
+// responseCache keeps upstream answers keyed by a hash of the method, the URL
+// and the headers the script sent. Keys never hold the token itself.
 type responseCache struct {
 	ttl         time.Duration
 	negativeTTL time.Duration
-	maxEntries  int
-	now         func() time.Time
-
-	mu    sync.Mutex
-	items map[[sha256.Size]byte]*list.Element
-	order *list.List // front: most recently used
-
-	flight singleflight.Group
+	entries     *ttlcache.Cache[*httpResponse]
 }
 
 func newResponseCache(o HTTPCacheOptions) *responseCache {
 	if o.TTL <= 0 && o.NegativeTTL <= 0 {
 		return nil
 	}
-	if o.MaxEntries <= 0 {
-		o.MaxEntries = DefaultHTTPCacheMaxEntries
-	}
 	return &responseCache{
 		ttl:         max(o.TTL, 0),
 		negativeTTL: max(o.NegativeTTL, 0),
-		maxEntries:  o.MaxEntries,
-		now:         time.Now,
-		items:       make(map[[sha256.Size]byte]*list.Element),
-		order:       list.New(),
+		entries:     ttlcache.New[*httpResponse](o.MaxEntries),
 	}
 }
 
 // cacheKey hashes the method, URL and every header value in a fixed order.
-func cacheKey(req *http.Request) [sha256.Size]byte {
+func cacheKey(req *http.Request) ttlcache.Key {
 	h := sha256.New()
 	h.Write([]byte(req.Method))
 	h.Write([]byte{0})
@@ -101,7 +80,7 @@ func cacheKey(req *http.Request) [sha256.Size]byte {
 			h.Write([]byte(value))
 		}
 	}
-	var key [sha256.Size]byte
+	var key ttlcache.Key
 	h.Sum(key[:0])
 	return key
 }
@@ -119,77 +98,14 @@ func (c *responseCache) ttlFor(resp *httpResponse) time.Duration {
 	return 0
 }
 
-func (c *responseCache) get(key [sha256.Size]byte) (*httpResponse, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	elem, ok := c.items[key]
-	if !ok {
-		return nil, false
-	}
-	entry := elem.Value.(*cacheEntry)
-	if !c.now().Before(entry.expires) {
-		c.order.Remove(elem)
-		delete(c.items, key)
-		return nil, false
-	}
-	c.order.MoveToFront(elem)
-	return entry.resp, true
-}
-
-func (c *responseCache) put(key [sha256.Size]byte, resp *httpResponse, ttl time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	expires := c.now().Add(ttl)
-	if elem, ok := c.items[key]; ok {
-		entry := elem.Value.(*cacheEntry)
-		entry.resp, entry.expires = resp, expires
-		c.order.MoveToFront(elem)
-		return
-	}
-	c.items[key] = c.order.PushFront(&cacheEntry{key: key, resp: resp, expires: expires})
-	for c.order.Len() > c.maxEntries {
-		oldest := c.order.Back()
-		c.order.Remove(oldest)
-		delete(c.items, oldest.Value.(*cacheEntry).key)
-	}
-}
-
-func (c *responseCache) len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.order.Len()
-}
-
-// fetch returns a fresh cached answer or calls fetch once for all concurrent
-// callers with the same key. The shared call runs detached from the first
-// caller's cancellation (the HTTP client timeout still bounds it), so one
-// caller giving up does not fail the others; each caller still stops waiting
-// when its own context ends.
-func (c *responseCache) fetch(ctx context.Context, req *http.Request, do func(*http.Request) (*httpResponse, error)) (*httpResponse, error) {
-	key := cacheKey(req)
-	if resp, ok := c.get(key); ok {
-		return resp, nil
-	}
-	ch := c.flight.DoChan(string(key[:]), func() (any, error) {
-		if resp, ok := c.get(key); ok {
-			return resp, nil
-		}
-		resp, err := do(req.WithContext(context.WithoutCancel(ctx)))
+// fetch answers from the cache or sends req once for every concurrent caller
+// with the same key.
+func (c *responseCache) fetch(ctx context.Context, req *http.Request, send func(*http.Request) (*httpResponse, error)) (*httpResponse, error) {
+	return c.entries.Fetch(ctx, cacheKey(req), func(detached context.Context) (*httpResponse, time.Duration, error) {
+		resp, err := send(req.WithContext(detached))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		if ttl := c.ttlFor(resp); ttl > 0 {
-			c.put(key, resp, ttl)
-		}
-		return resp, nil
+		return resp, c.ttlFor(resp), nil
 	})
-	select {
-	case result := <-ch:
-		if result.Err != nil {
-			return nil, result.Err
-		}
-		return result.Val.(*httpResponse), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }

@@ -81,7 +81,7 @@ func (c *fakeClock) Advance(d time.Duration) { c.now.Add(int64(d)) }
 func withClock(p *Provider) *fakeClock {
 	clock := &fakeClock{}
 	clock.now.Store(time.Now().UnixNano())
-	p.cache.now = clock.Now
+	p.cache.entries.Now = clock.Now
 	return clock
 }
 
@@ -174,8 +174,8 @@ func TestHTTPCacheSkipsErrorsAndOtherStatuses(t *testing.T) {
 	if auth.calls.Load() != 3 {
 		t.Fatalf("5xx must not be cached: calls=%d", auth.calls.Load())
 	}
-	if p.cache.len() != 0 {
-		t.Fatalf("cache holds %d entries after 5xx", p.cache.len())
+	if p.cache.entries.Len() != 0 {
+		t.Fatalf("cache holds %d entries after 5xx", p.cache.entries.Len())
 	}
 
 	// A transport error is not cached either.
@@ -185,7 +185,7 @@ func TestHTTPCacheSkipsErrorsAndOtherStatuses(t *testing.T) {
 	if ok, _ := p.Authorize(context.Background(), r); ok {
 		t.Fatal("unreachable upstream accepted")
 	}
-	if p.cache.len() != 0 {
+	if p.cache.entries.Len() != 0 {
 		t.Fatal("transport error cached")
 	}
 }
@@ -292,8 +292,8 @@ func TestHTTPCacheBounded(t *testing.T) {
 	authorizeToken(t, p, "Bearer ok-2")
 	authorizeToken(t, p, "Bearer ok-1") // ok-1 becomes the most recent
 	authorizeToken(t, p, "Bearer ok-3") // evicts ok-2
-	if p.cache.len() != 2 {
-		t.Fatalf("cache holds %d entries, want 2", p.cache.len())
+	if p.cache.entries.Len() != 2 {
+		t.Fatalf("cache holds %d entries, want 2", p.cache.entries.Len())
 	}
 	before := auth.calls.Load()
 	authorizeToken(t, p, "Bearer ok-1")

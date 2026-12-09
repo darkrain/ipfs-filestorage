@@ -95,6 +95,17 @@ The policy read takes about 0.1 s once the API's database connection sends
 `jit=off`; with JIT, compiling it took about 1.8 s, close to
 `MEDIA_ACCESS_TIMEOUT_MS` (2500), and avatars answered 503.
 
+`MEDIA_LINK_CACHE_TTL` (default `0`, off) keeps an allowed answer of the link
+endpoint for that long; `MEDIA_LINK_CACHE_MAX_ENTRIES` (default 50000) bounds
+it. The key is a SHA-256 of the link URL, the forwarded `Authorization` and
+whether the storage's caller proof was attached; the image size is applied
+after the decision and is not part of it. Refusals (401, 403, 404, "Record not
+found"), `deny`, errors and 5xx are never kept, so a purchase or an unlock
+shows at once. Concurrent requests for the same key share one policy call.
+The price: access that the API takes away (logout, a hidden photo, an ended
+subscription, an expired story, a block) still serves the cached decision
+until the TTL passes. `?grant=` links and the CID endpoint are not cached.
+
 ## Размеры защищённых изображений (12.10.2026)
 
 `/file/{cid}/{variant}` и `/file/link/{id}/{variant}` применяют размеры из
@@ -103,7 +114,9 @@ Crop сохраняет настроенную геометрию, fit — ве�
 Явный `/{variant}/blur` не ослабляет более строгую маску политики/grant.
 Производные файлы создаются один раз и сохраняются через variant overrides;
 ключ включает размер, режим, качество и CID перерисованной маски.
-Права и отзыв grant проверяются при каждом запросе, HTTP остаётся private/no-store.
+Отзыв grant проверяется при каждом запросе. Решение политики по ссылке без grant
+может браться из кэша на `MEDIA_LINK_CACHE_TTL` (по умолчанию выключен). HTTP
+остаётся private/no-store.
 
 Клиент IPFS использует ограниченный пул свободных HTTP-соединений вместо
 отключённого в стандартном клиенте Kubo keep-alive. Чтение по CID и пути
