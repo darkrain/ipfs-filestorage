@@ -530,7 +530,7 @@ func (h *Handler) HandleFile(w http.ResponseWriter, r *http.Request) {
 
 	decision, err := h.resolveMediaDelivery(r, cid)
 	if err != nil {
-		writeMediaAccessError(w, err)
+		writeMediaAccessError(w, r, err)
 		return
 	}
 	h.serveFile(w, r, cid, parts[1:], decision)
@@ -547,7 +547,7 @@ func (h *Handler) HandleFileLink(w http.ResponseWriter, r *http.Request) {
 	}
 	decision, err := h.resolveMediaDeliveryLink(r, parts[0])
 	if err != nil {
-		writeMediaAccessError(w, err)
+		writeMediaAccessError(w, r, err)
 		return
 	}
 	if err := validateCID(decision.SourceCID); err != nil {
@@ -631,11 +631,13 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, cid string, 
 		if sourceVariant != "" || !ready || cropped {
 			previewCID, err := h.ensureConfiguredPreview(ctx, cid, manifest, variantKey, sourceVariant, crop)
 			if err != nil {
+				middleware.NoteFailure(r, "configured preview "+variantKey+": "+err.Error())
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Configured preview is unavailable"})
 				return
 			}
 			reader, err := h.readFile(ctx, previewCID, "")
 			if err != nil {
+				middleware.NoteFailure(r, "read configured preview "+variantKey+": "+err.Error())
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Configured preview is unavailable"})
 				return
 			}
@@ -691,6 +693,7 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, cid string, 
 		source = buffered
 		sniff, err := buffered.Peek(512)
 		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			middleware.NoteFailure(r, "read file: "+err.Error())
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read file"})
 			return
 		}
@@ -778,7 +781,7 @@ func (h *Handler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if h.mediaGrants != nil {
 		err := h.mediaGrants.state.Revoke(r.Context(), mediagrant.FileResource(cid))
 		if err != nil {
-			writeMediaAccessError(w, err)
+			writeMediaAccessError(w, r, err)
 			return
 		}
 	}

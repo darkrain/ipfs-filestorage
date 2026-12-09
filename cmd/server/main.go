@@ -70,9 +70,9 @@ func main() {
 	} else {
 		log.Println("[AUTH] No Lua script configured — static API keys only")
 	}
-	if cfg.MediaAccess.LinkCacheTTL > 0 {
-		log.Printf("[MEDIA] link policy cache on (ttl=%s, maxEntries=%d)",
-			cfg.MediaAccess.LinkCacheTTL, cfg.MediaAccess.LinkCacheMaxEntries)
+	if cfg.MediaAccess.LinkCacheTTL > 0 || cfg.MediaAccess.CIDCacheTTL > 0 {
+		log.Printf("[MEDIA] policy cache on (link ttl=%s, cid ttl=%s, maxEntries=%d)",
+			cfg.MediaAccess.LinkCacheTTL, cfg.MediaAccess.CIDCacheTTL, cfg.MediaAccess.LinkCacheMaxEntries)
 	}
 
 	mux := http.NewServeMux()
@@ -145,7 +145,7 @@ func main() {
 
 	log.Printf("Server listening on :%s", port)
 	// The health check is answered ahead of the rate limit and authentication.
-	if err := http.ListenAndServe(":"+port, handler.WithHealth(root)); err != nil {
+	if err := http.ListenAndServe(":"+port, handler.WithHealth(middleware.ServerErrorLog()(root))); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

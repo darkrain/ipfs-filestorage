@@ -1,8 +1,12 @@
 package middleware
 
 import (
+	"bytes"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/borg001/ipfs-filestorage/internal/auth/lua"
@@ -174,4 +178,34 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// The session service failing is answered 503 with its cause in the log,
+// not 403 as if the token were bad.
+func TestAuthMiddlewareSessionServiceDownIs503(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+	luaProvider := lua.NewProvider(`
+local request = require("request")
+local env = require("env")
+function authorize(req)
+  local resp = request.get(env.get("AUTH_SERVICE_URL") .. "/auth/me", {headers = {Authorization = req.headers["Authorization"]}})
+  return resp ~= nil and resp.status == 200
+end`, 3000, 0, map[string]string{"AUTH_SERVICE_URL": server.URL})
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	handler := ServerErrorLog()(AuthMiddlewareWithOptions(nil, luaProvider, AuthOptions{})(testOkHandler()))
+	req := httptest.NewRequest("GET", "/file/QmA", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", rr.Code)
+	}
+	if line := buf.String(); !strings.Contains(line, "[HTTP] 503 GET /file/QmA") || !strings.Contains(line, "HTTP 502") || strings.Contains(line, "secret-token") {
+		t.Fatalf("log %q", line)
+	}
 }

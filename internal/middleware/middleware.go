@@ -25,6 +25,7 @@ func PanicRecovery() Middleware {
 			defer func() {
 				if rec := recover(); rec != nil {
 					fmt.Fprintf(os.Stderr, "[PANIC] %s %s: %v\n", r.Method, r.URL.Path, rec)
+					NoteFailure(r, "panic, see [PANIC] above")
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusInternalServerError)
 					w.Write([]byte(`{"error":"internal server error"}`))

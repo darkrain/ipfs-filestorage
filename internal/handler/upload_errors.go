@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/borg001/ipfs-filestorage/internal/middleware"
 )
 
 // uploadErrorResponse is the stable public contract for validation failures.
@@ -16,6 +18,7 @@ type uploadErrorResponse struct {
 }
 
 func writeUploadError(w http.ResponseWriter, r *http.Request, status int, code string, details map[string]any) {
+	middleware.NoteFailure(r, "upload: "+code)
 	writeJSON(w, status, uploadErrorResponse{
 		Code:    code,
 		Message: localizedUploadMessage(uploadLocale(r), code, details),

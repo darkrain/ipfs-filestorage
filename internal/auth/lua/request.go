@@ -2,11 +2,13 @@ package lua
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -14,7 +16,7 @@ import (
 // registerRequestLib exposes request.get/post/put/del inside the Lua VM.
 // All HTTP requests are validated for SSRF protection — private IPs and
 // cloud metadata endpoints are blocked.
-func (p *Provider) registerRequestLib(L *lua.LState) {
+func (p *Provider) registerRequestLib(L *lua.LState, upstream *upstreamFailure) {
 	mod := L.NewTable()
 
 	methods := []struct {
@@ -42,9 +44,13 @@ func (p *Provider) registerRequestLib(L *lua.LState) {
 
 			resp, err := p.doRequest(L.Context(), method, rawURL, opts)
 			if err != nil {
+				upstream.note(err)
 				L.Push(lua.LNil)
 				L.Push(lua.LString(err.Error()))
 				return 2
+			}
+			if resp.status >= http.StatusInternalServerError {
+				upstream.note(fmt.Errorf("%s %s answered HTTP %d", method, withoutQuery(rawURL), resp.status))
 			}
 			L.Push(respToTable(L, resp))
 			return 1
@@ -212,4 +218,33 @@ func (r *luaStringReader) Read(p []byte) (int, error) {
 
 func (r *luaStringReader) Close() error {
 	return nil
+}
+
+// ErrUpstreamUnavailable means the script refused a request after a call it
+// made failed: a timeout, a refused connection or a 5xx answer. The session
+// was never checked, so the refusal is an outage and not a verdict on the
+// credential.
+var ErrUpstreamUnavailable = errors.New("auth upstream unavailable")
+
+// upstreamFailure keeps the first failed call of one authorization.
+type upstreamFailure struct{ err error }
+
+func (u *upstreamFailure) note(err error) {
+	if u.err != nil {
+		return
+	}
+	// A script may put a token in the address: the log gets the address
+	// without its query.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = fmt.Errorf("%s %s: %w", urlErr.Op, withoutQuery(urlErr.URL), urlErr.Err)
+	}
+	u.err = err
+}
+
+func withoutQuery(raw string) string {
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		return raw[:i]
+	}
+	return raw
 }

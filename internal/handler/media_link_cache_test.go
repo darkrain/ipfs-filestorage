@@ -84,7 +84,7 @@ func (c *testClock) Advance(d time.Duration) { c.now.Add(int64(d)) }
 func clockFor(r *mediaAccessResolver) *testClock {
 	clock := &testClock{}
 	clock.now.Store(time.Now().UnixNano())
-	r.linkCache.Now = clock.Now
+	r.decisionCache.Now = clock.Now
 	return clock
 }
 
@@ -92,7 +92,7 @@ func TestMediaLinkCacheOffByDefault(t *testing.T) {
 	policy := newLinkPolicy(t, 0)
 	policy.set("Bearer a", "original")
 	r := policy.resolver(0, 0)
-	if r.linkCache != nil {
+	if r.decisionCache != nil {
 		t.Fatal("zero TTL must leave the cache off")
 	}
 	for i := 0; i < 3; i++ {
@@ -171,8 +171,8 @@ func TestMediaLinkCacheKeepsNoRefusal(t *testing.T) {
 	if policy.calls.Load() != 7 {
 		t.Fatalf("refusals, deny and 5xx must not be cached: calls=%d, want 7", policy.calls.Load())
 	}
-	if r.linkCache.Len() != 1 {
-		t.Fatalf("cache holds %d entries, want only the allowed one", r.linkCache.Len())
+	if r.decisionCache.Len() != 1 {
+		t.Fatalf("cache holds %d entries, want only the allowed one", r.decisionCache.Len())
 	}
 }
 

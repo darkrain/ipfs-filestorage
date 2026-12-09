@@ -2,6 +2,7 @@ package lua
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -169,7 +170,11 @@ func TestHTTPCacheSkipsErrorsAndOtherStatuses(t *testing.T) {
 	auth := newFakeAuth(t, 0)
 	p := auth.provider(HTTPCacheOptions{TTL: 10 * time.Second, NegativeTTL: 10 * time.Second})
 	for i := 0; i < 3; i++ {
-		authorizeToken(t, p, "Bearer broken")
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer broken")
+		if ok, err := p.Authorize(context.Background(), r); ok || !errors.Is(err, ErrUpstreamUnavailable) {
+			t.Fatalf("5xx from the session service: ok=%v err=%v", ok, err)
+		}
 	}
 	if auth.calls.Load() != 3 {
 		t.Fatalf("5xx must not be cached: calls=%d", auth.calls.Load())

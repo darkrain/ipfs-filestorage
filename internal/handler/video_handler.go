@@ -229,7 +229,7 @@ func (h *Handler) HandleStreamMaster(w http.ResponseWriter, r *http.Request) {
 	}
 	decision, err := h.resolveMediaDelivery(r, cid)
 	if err != nil {
-		writeMediaAccessError(w, err)
+		writeMediaAccessError(w, r, err)
 		return
 	}
 	if mediaDeliveryHidesStream(decision.Mode) {
@@ -273,7 +273,7 @@ func (h *Handler) HandleStreamLink(w http.ResponseWriter, r *http.Request) {
 	}
 	decision, err := h.resolveMediaDeliveryLink(r, parts[0])
 	if err != nil {
-		writeMediaAccessError(w, err)
+		writeMediaAccessError(w, r, err)
 		return
 	}
 	switch {
@@ -282,7 +282,7 @@ func (h *Handler) HandleStreamLink(w http.ResponseWriter, r *http.Request) {
 		// poster is the safe visual replacement used by cards and stories.
 		posterCID, err := h.resolveVideoPoster(r, decision, decision.PosterCID)
 		if err != nil {
-			writeMediaAccessError(w, err)
+			writeMediaAccessError(w, r, err)
 			return
 		}
 		// A face mask redrawn after upload stands in for the one bundled
@@ -645,7 +645,7 @@ func (h *Handler) HandleStreamSegment(w http.ResponseWriter, r *http.Request) {
 	}
 	decision, err := h.resolveMediaDelivery(r, cid)
 	if err != nil {
-		writeMediaAccessError(w, err)
+		writeMediaAccessError(w, r, err)
 		return
 	}
 	isPoster := strings.EqualFold(filepath.Ext(path), ".jpg") || strings.EqualFold(filepath.Ext(path), ".jpeg") || strings.EqualFold(filepath.Ext(path), ".webp") || strings.EqualFold(filepath.Ext(path), ".png")
@@ -657,11 +657,11 @@ func (h *Handler) HandleStreamSegment(w http.ResponseWriter, r *http.Request) {
 		if decision.SourceIsVideo {
 			cid, err = h.resolveVideoPoster(r, decision, cid)
 			if err != nil {
-				writeMediaAccessError(w, err)
+				writeMediaAccessError(w, r, err)
 				return
 			}
 		} else if decision.Mode != mediaDeliveryOriginal {
-			writeMediaAccessError(w, errMediaAccessDenied)
+			writeMediaAccessError(w, r, errMediaAccessDenied)
 			return
 		}
 		// A protected rendition is read through the override map and, when it

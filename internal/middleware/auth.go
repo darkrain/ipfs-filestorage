@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -88,6 +89,14 @@ func AuthMiddlewareWithOptions(apiKeys []string, luaProvider *lua.Provider, opti
 			// 2. Check lua provider (if configured)
 			if luaProvider != nil && luaProvider.Enabled() {
 				ok, err := luaProvider.Authorize(r.Context(), r)
+				if errors.Is(err, lua.ErrUpstreamUnavailable) {
+					// The session service did not answer: the credential was
+					// not judged, so this is not a refusal. It used to be
+					// answered 403 like a bad token and left no trace.
+					NoteFailure(r, err.Error())
+					writeAuthError(w, http.StatusServiceUnavailable, "Authentication service unavailable")
+					return
+				}
 				if err != nil {
 					// Log details server-side only, return generic message to client
 					log.Printf("[AUTH] Lua error: %v", err)

@@ -111,7 +111,40 @@ found"), `deny`, errors and 5xx are never kept, so a purchase or an unlock
 shows at once. Concurrent requests for the same key share one policy call.
 The price: access that the API takes away (logout, a hidden photo, an ended
 subscription, an expired story, a block) still serves the cached decision
-until the TTL passes. `?grant=` links and the CID endpoint are not cached.
+until the TTL passes. `?grant=` links are not cached.
+
+`MEDIA_CID_CACHE_TTL` (default `0`, off) does the same for the CID endpoint
+(`/file/{cid}`), in the same cache and at the same price; the key has the CID
+or `media_root` in place of the link. It helps when one viewer asks for the
+same CID again within the TTL. It does not help the first request of a new
+session, which always goes to the API.
+
+Policy calls keep up to `MEDIA_ACCESS_MAX_IDLE_CONNS` (default 128) idle
+connections. Before 1.4.1 the storage used Go's default of two: after a burst
+it closed nearly every connection, and the next burst dialled the policy again
+through the pod's relay and an edge, about one connection per call.
+
+When the policy does not answer within `MEDIA_ACCESS_TIMEOUT_MS`, or answers
+5xx, the file gets 503 "Media access service unavailable" and the log gets one
+line with the cause, for example:
+
+    [HTTP] 503 GET /file/<cid>/100x100 after 2.503s: media policy: request media policy: Get "http://127.0.0.1:19081/api/media_delivery?search=<cid>&size=2": context deadline exceeded
+
+Every 5xx of the storage is logged this way: status, method, path without the
+query (grants and tokens travel there), time and cause. A Lua auth script that
+refuses a request after its own call to the session service failed (timeout,
+refused connection, 5xx) now gets 503 "Authentication service unavailable" and
+a log line; before 1.4.1 that was 403 "Authentication failed", the same as a
+bad token.
+
+Под нагрузкой (09.12.2026, 1.4.1). Решение по CID кэшируется так же, как по
+ссылке, если задан `MEDIA_CID_CACHE_TTL` (по умолчанию выключено). Первый запрос
+новой сессии всё равно идёт в API. Соединения к политике переиспользуются:
+`MEDIA_ACCESS_MAX_IDLE_CONNS` (128) вместо двух по умолчанию в Go. Каждый ответ
+5xx пишет в лог одну строку: код, метод, путь без query, время и причину. Если
+Lua-скрипт отказал после того, как его запрос к сервису сессий не прошёл
+(таймаут, отказ соединения, 5xx), ответ теперь 503 «Authentication service
+unavailable», а не 403.
 
 ## Размеры защищённых изображений (12.10.2026)
 

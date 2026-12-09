@@ -52,8 +52,10 @@ func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 	// Lua request state is never shared; only upstream answers may be, and
 	// only when HTTPCacheOptions turn the cache on.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConns = 64
-	transport.MaxIdleConnsPerHost = 32
+	// A burst of new sessions asks for that many sessions at once: 32 idle
+	// connections closed most of them after each burst.
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 128
 	p := &Provider{
 		script:       script,
 		timeoutMs:    timeoutMs,
@@ -133,7 +135,8 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 	}))
 
 	// Register sandboxed libraries
-	p.registerRequestLib(L)
+	upstream := &upstreamFailure{}
+	p.registerRequestLib(L, upstream)
 	registerJSONLib(L)
 	registerEnvLib(L, p.envWhitelist)
 
@@ -164,6 +167,11 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 	L.Push(reqTable)
 	if err := L.PCall(1, 1, nil); err != nil {
 		log.Printf("[AUTH-LUA] authorize() execution error: %v", err)
+		// The script ran out of time waiting on its own call: the session was
+		// not checked.
+		if ctx.Err() != nil && r.Context().Err() == nil {
+			return false, fmt.Errorf("%w: lua authorize() did not finish in %s", ErrUpstreamUnavailable, timeout)
+		}
 		return false, fmt.Errorf("lua authorize() error: %w", err)
 	}
 
@@ -171,7 +179,11 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 	L.Pop(1)
 
 	if result.Type() == lua.LTBool {
-		return bool(result.(lua.LBool)), nil
+		allowed := bool(result.(lua.LBool))
+		if !allowed && upstream.err != nil && r.Context().Err() == nil {
+			return false, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, upstream.err)
+		}
+		return allowed, nil
 	}
 	return false, fmt.Errorf("lua authorize() must return boolean, got %s", result.Type())
 }

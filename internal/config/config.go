@@ -269,7 +269,15 @@ type MediaAccessConfig struct {
 	// storage's caller proof (0 = off). Refusals and errors are never kept.
 	LinkCacheTTL time.Duration
 	// LinkCacheMaxEntries bounds that cache (least recently used goes first).
+	// Link and CID decisions share it.
 	LinkCacheMaxEntries int
+	// CIDCacheTTL keeps an allowed answer of the legacy CID route the same
+	// way, for a CID (or media_root) and a credential (0 = off).
+	CIDCacheTTL time.Duration
+	// MaxIdleConns is how many open connections to the policy are kept for
+	// reuse. The standard client kept two, so a burst of requests opened a
+	// new connection for nearly every policy call.
+	MaxIdleConns int
 }
 
 // RateLimitConfig — настройки rate limiting.
@@ -408,6 +416,8 @@ func Load() *Config {
 
 			LinkCacheTTL:        getEnvDuration("MEDIA_LINK_CACHE_TTL", 0),
 			LinkCacheMaxEntries: getEnvInt("MEDIA_LINK_CACHE_MAX_ENTRIES", 50000),
+			CIDCacheTTL:         getEnvDuration("MEDIA_CID_CACHE_TTL", 0),
+			MaxIdleConns:        clampInt(getEnvInt("MEDIA_ACCESS_MAX_IDLE_CONNS", 128), 2, 4096),
 		},
 		MediaGrants: MediaGrantConfig{
 			Enabled:   getEnvBool("MEDIA_GRANTS_ENABLED", false),

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/borg001/ipfs-filestorage/internal/bundle"
 	"github.com/borg001/ipfs-filestorage/internal/config"
@@ -28,6 +29,10 @@ func (h *Handler) configuredPreview(variant string) (config.ImageVariant, bool) 
 // ensureConfiguredPreview generates a rendition once for both existing and new
 // bundles. The IPFS CID is persisted on the instance's data volume, alongside
 // the existing variant overrides, so restarts do not trigger recomputation.
+// fitPreviewDrawTimeout bounds one drawing of a configured preview, which no
+// longer ends with the request that started it.
+const fitPreviewDrawTimeout = 60 * time.Second
+
 func (h *Handler) ensureConfiguredPreview(ctx context.Context, cid string, manifest bundle.Manifest, variant, sourceVariant string, crop *deliveryCrop) (string, error) {
 	size, ok := h.configuredPreview(variant)
 	if !ok {
@@ -63,7 +68,13 @@ func (h *Handler) ensureConfiguredPreview(ctx context.Context, cid string, manif
 	if previewCID, ok := h.variantOverrides.Get(key); ok {
 		return previewCID, nil
 	}
-	value, err, _ := h.fitPreviewGroup.Do(key, func() (interface{}, error) {
+	// Every request for this rendition waits on one drawing. The drawing runs
+	// apart from the request that started it: a viewer who leaves (or a client
+	// timeout) used to cancel it, and every request waiting on it got 503.
+	// Each caller still stops waiting when its own request ends.
+	result := h.fitPreviewGroup.DoChan(key, func() (interface{}, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fitPreviewDrawTimeout)
+		defer cancel()
 		if previewCID, ok := h.variantOverrides.Get(key); ok {
 			return previewCID, nil
 		}
@@ -104,8 +115,13 @@ func (h *Handler) ensureConfiguredPreview(ctx context.Context, cid string, manif
 		h.replicateAsync(added.CID)
 		return added.CID, nil
 	})
-	if err != nil {
-		return "", err
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case done := <-result:
+		if done.Err != nil {
+			return "", done.Err
+		}
+		return done.Val.(string), nil
 	}
-	return value.(string), nil
 }
