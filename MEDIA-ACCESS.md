@@ -34,6 +34,13 @@ cache rules on deployment: an old response previously marked public is not
 retroactively invalidated by these headers. Invalidate any affected shared
 cache entries if such a cache was enabled.
 
+Every managed picture also says what the viewer was given: `X-Media-Delivery:
+original`, `blur` or `blur_faces`. The same `/file/link` address can give
+either as the viewer's access changes. CORS exposes the header
+(`Access-Control-Expose-Headers`), and the web app's service worker keeps a
+picture on the device for a day only when it says `original`, so access bought
+later shows at once.
+
 This change fixes authorization using online policy decisions. It does not
 implement signed download grants or remove the API policy call per download.
 
@@ -104,6 +111,10 @@ Crop сохраняет настроенную геометрию, fit — ве�
 Производные файлы создаются один раз и сохраняются через variant overrides;
 ключ включает размер, режим, качество и CID перерисованной маски.
 Права и отзыв grant проверяются при каждом запросе, HTTP остаётся private/no-store.
+Заголовок `X-Media-Delivery` (`original`, `blur`, `blur_faces`) говорит, что
+зритель получил по этому адресу; CORS открывает его странице. Service worker
+веб-приложения хранит картинку на устройстве сутки только при `original`:
+доступ, купленный позже, виден сразу.
 
 Клиент IPFS использует ограниченный пул свободных HTTP-соединений вместо
 отключённого в стандартном клиенте Kubo keep-alive. Чтение по CID и пути

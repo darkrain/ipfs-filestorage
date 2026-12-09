@@ -54,6 +54,9 @@ func CORS(allowedOrigins []string, allowedHeaders []string) Middleware {
 				}
 				w.Header().Set("Access-Control-Allow-Headers", headerStr)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				// The web app's worker reads what a picture was given as
+				// (handler.MediaDeliveryHeader) before it keeps it.
+				w.Header().Set("Access-Control-Expose-Headers", "X-Media-Delivery")
 			}
 
 			if r.Method == http.MethodOptions {
