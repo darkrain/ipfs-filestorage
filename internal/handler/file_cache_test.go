@@ -193,7 +193,8 @@ func fillFileCache(t *testing.T, c *fileCache, key, body string) {
 }
 
 func TestFileCacheEntryCap(t *testing.T) {
-	c, _ := newFileCache(t.TempDir(), 1<<20, 3)
+	// 64 MiB leaves room for the 2 MiB a writer reserves: only the cap evicts.
+	c, _ := newFileCache(t.TempDir(), 64<<20, 3)
 	for i := 0; i < 10; i++ {
 		fillFileCache(t, c, fmt.Sprint(i), "x")
 	}
@@ -221,7 +222,7 @@ func TestFileCacheShardsAndClearsOnStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, err := newFileCache(dir, 1<<20, 0)
+	c, err := newFileCache(dir, 64<<20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
