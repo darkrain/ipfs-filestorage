@@ -17,14 +17,23 @@ import (
 // Immutable bytes only, after the handler has checked access, deletion and the
 // current variant override. Incomplete reads, errors and oversized files never
 // become cache entries. Cache failures do not fail the underlying download.
+//
+// Files live in 256 subdirectories named by the first two hex digits of the
+// key (dir/ab/ab....blob), so a cache of 200 000 previews does not put every
+// file in one directory. Writers fill partial-* files in dir itself and
+// rename them into place on the same filesystem.
 type fileCache struct {
 	mu                        sync.Mutex
 	dir                       string
 	limit, bytes, objectLimit int64
+	maxEntries                int
 	active                    int
 	entries                   map[string]*list.Element
 	lru                       list.List
 }
+
+// defaultFileCacheMaxEntries is the entry cap when none is configured.
+const defaultFileCacheMaxEntries = 4096
 
 type fileEntry struct {
 	key     string
@@ -32,33 +41,49 @@ type fileEntry struct {
 	readers int
 }
 
-func newFileCache(dir string, limit int64) (*fileCache, error) {
+func newFileCache(dir string, limit int64, maxEntries int) (*fileCache, error) {
 	if limit <= 0 {
 		return nil, nil
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultFileCacheMaxEntries
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	// Each instance owns its directory. Clear this disposable cache at startup,
 	// including crash leftovers; never trust an unverified file after a crash.
+	// The index lives in memory only, so nothing is restored after a restart.
+	// Flat *.blob files are the layout before shard directories.
 	paths, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	owned := regexp.MustCompile(`^(?:[a-f0-9]{64}\.blob|partial-[0-9]+)$`)
+	shard := regexp.MustCompile(`^[a-f0-9]{2}$`)
 	for _, path := range paths {
-		if !path.IsDir() && owned.MatchString(path.Name()) {
-			if err := os.Remove(filepath.Join(dir, path.Name())); err != nil {
-				return nil, err
-			}
+		name := filepath.Join(dir, path.Name())
+		switch {
+		case path.IsDir() && shard.MatchString(path.Name()):
+			err = os.RemoveAll(name)
+		case !path.IsDir() && owned.MatchString(path.Name()):
+			err = os.Remove(name)
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	return &fileCache{dir: dir, limit: limit, objectLimit: min(limit, 2<<20), entries: make(map[string]*list.Element)}, nil
+	return &fileCache{dir: dir, limit: limit, objectLimit: min(limit, 2<<20), maxEntries: maxEntries, entries: make(map[string]*list.Element)}, nil
+}
+
+// blobPath is where a complete file for key lives.
+func (c *fileCache) blobPath(key string) string {
+	return filepath.Join(c.dir, key[:2], key+".blob")
 }
 
 func (c *fileCache) remove(e *list.Element) bool {
 	v := e.Value.(*fileEntry)
-	if err := os.Remove(filepath.Join(c.dir, v.key+".blob")); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(c.blobPath(v.key)); err != nil && !os.IsNotExist(err) {
 		return false
 	}
 	delete(c.entries, v.key)
@@ -107,7 +132,7 @@ func (c *fileCache) open(ctx context.Context, key string, fetch func() (io.ReadC
 	key = hex.EncodeToString(digest[:])
 	c.mu.Lock()
 	if e := c.entries[key]; e != nil {
-		f, err := os.Open(filepath.Join(c.dir, key+".blob"))
+		f, err := os.Open(c.blobPath(key))
 		if err == nil {
 			c.lru.MoveToFront(e)
 			v := e.Value.(*fileEntry)
@@ -132,7 +157,7 @@ func (c *fileCache) open(ctx context.Context, key string, fetch func() (io.ReadC
 		c.mu.Unlock()
 		return r, nil
 	}
-	for c.bytes+int64(c.active+1)*c.objectLimit > c.limit || c.lru.Len()+c.active >= 4096 {
+	for c.bytes+int64(c.active+1)*c.objectLimit > c.limit || c.lru.Len()+c.active >= c.maxEntries {
 		if !c.evict() {
 			c.mu.Unlock()
 			return r, nil
@@ -172,7 +197,8 @@ func (r *cacheFill) finish(commit bool) {
 	c.active--
 	if commit && r.ctx.Err() == nil && c.entries[r.key] == nil {
 		// Entry slots and file space were reserved before creating the writer.
-		if err := os.Rename(f.Name(), filepath.Join(c.dir, r.key+".blob")); err == nil {
+		target := c.blobPath(r.key)
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err == nil && os.Rename(f.Name(), target) == nil {
 			c.entries[r.key] = c.lru.PushFront(&fileEntry{key: r.key, size: r.size})
 			c.bytes += r.size
 			return

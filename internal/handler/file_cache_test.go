@@ -1,11 +1,17 @@
 package handler
 
 import (
+	"container/list"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,7 +19,7 @@ import (
 )
 
 func TestFileCacheCompleteReadsOnly(t *testing.T) {
-	c, err := newFileCache(t.TempDir(), 1024)
+	c, err := newFileCache(t.TempDir(), 1024, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +68,7 @@ func (*failingFile) Close() error { return nil }
 
 func TestFileCacheFailureOversizeCancellationAndRestart(t *testing.T) {
 	dir := t.TempDir()
-	c, _ := newFileCache(dir, 64)
+	c, _ := newFileCache(dir, 64, 0)
 	for _, kind := range []string{"error", "large", "cancel"} {
 		ctx, cancel := context.WithCancel(context.Background())
 		fetch := func() (io.ReadCloser, error) {
@@ -101,7 +107,7 @@ func TestFileCacheFailureOversizeCancellationAndRestart(t *testing.T) {
 	if len(c.entries) != 1 {
 		t.Fatal("completed read not cached")
 	}
-	if _, err := newFileCache(dir, 64); err != nil {
+	if _, err := newFileCache(dir, 64, 0); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := os.ReadDir(dir)
@@ -112,7 +118,7 @@ func TestFileCacheFailureOversizeCancellationAndRestart(t *testing.T) {
 
 func TestFileCacheConcurrentReadsAndDiskBudget(t *testing.T) {
 	dir := t.TempDir()
-	c, _ := newFileCache(dir, 256)
+	c, _ := newFileCache(dir, 256, 0)
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
@@ -134,19 +140,21 @@ func TestFileCacheConcurrentReadsAndDiskBudget(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	files, _ := os.ReadDir(dir)
 	var bytes int64
-	for _, f := range files {
-		info, _ := f.Info()
-		bytes += info.Size()
-	}
+	filepath.WalkDir(dir, func(_ string, f fs.DirEntry, _ error) error {
+		if !f.IsDir() {
+			info, _ := f.Info()
+			bytes += info.Size()
+		}
+		return nil
+	})
 	if bytes > c.limit || bytes != c.bytes || c.active != 0 {
 		t.Fatalf("budget: disk=%d indexed=%d active=%d", bytes, c.bytes, c.active)
 	}
 }
 
 func TestFileCacheRetainsBudgetForSlowReader(t *testing.T) {
-	c, _ := newFileCache(t.TempDir(), 64)
+	c, _ := newFileCache(t.TempDir(), 64, 0)
 	fetch := func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("small")), nil }
 	r, _ := c.open(context.Background(), "a", fetch)
 	io.ReadAll(r)
@@ -170,4 +178,106 @@ func TestFileCacheRetainsBudgetForSlowReader(t *testing.T) {
 	if len(c.entries) != 1 || c.active != 0 {
 		t.Fatal("eviction/reservation broken after closing reader")
 	}
+}
+
+func fillFileCache(t *testing.T, c *fileCache, key, body string) {
+	t.Helper()
+	r, err := c.open(context.Background(), key, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+}
+
+func TestFileCacheEntryCap(t *testing.T) {
+	c, _ := newFileCache(t.TempDir(), 1<<20, 3)
+	for i := 0; i < 10; i++ {
+		fillFileCache(t, c, fmt.Sprint(i), "x")
+	}
+	if len(c.entries) != 3 || c.lru.Len() != 3 {
+		t.Fatalf("entries=%d, want the cap of 3", len(c.entries))
+	}
+	// The most recent three stay; the rest went least recently used first.
+	for i := 7; i < 10; i++ {
+		digest := sha256.Sum256([]byte(fmt.Sprint(i)))
+		if c.entries[hex.EncodeToString(digest[:])] == nil {
+			t.Fatalf("recent entry %d evicted", i)
+		}
+	}
+	if d, _ := newFileCache(t.TempDir(), 1<<20, 0); d.maxEntries != defaultFileCacheMaxEntries {
+		t.Fatalf("default cap %d", d.maxEntries)
+	}
+}
+
+func TestFileCacheShardsAndClearsOnStart(t *testing.T) {
+	dir := t.TempDir()
+	// Leftovers of the flat layout and of a crash, and a file that is not ours.
+	old := strings.Repeat("ab", 32) + ".blob"
+	for _, name := range []string{old, "partial-123", "keep.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := newFileCache(dir, 1<<20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{old, "partial-123"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("old %s kept: %v", name, err)
+		}
+	}
+	keys := []string{"cid-a/320x320", "cid-b/fit_1024", "cid-c"}
+	for _, key := range keys {
+		fillFileCache(t, c, key, "body of "+key)
+	}
+	for _, key := range keys {
+		digest := sha256.Sum256([]byte(key))
+		name := hex.EncodeToString(digest[:])
+		b, err := os.ReadFile(filepath.Join(dir, name[:2], name+".blob"))
+		if err != nil || string(b) != "body of "+key {
+			t.Fatalf("%s not in its shard: %q %v", key, b, err)
+		}
+	}
+	// A hit reads the sharded file back.
+	r, _ := c.open(context.Background(), keys[0], func() (io.ReadCloser, error) { t.Fatal("fetched a cached file"); return nil, nil })
+	if _, ok := r.(*cacheHit); !ok {
+		t.Fatal("no cache hit")
+	}
+	r.Close()
+
+	// A restart clears the shards and keeps what is not the cache's.
+	if _, err := newFileCache(dir, 1<<20, 0); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "keep.txt" {
+		t.Fatalf("after restart: %v", left)
+	}
+}
+
+// TestFileCacheIndexMemory reports what the in-memory index costs per entry,
+// for sizing IPFS_FILE_CACHE_MAX_ENTRIES.
+func TestFileCacheIndexMemory(t *testing.T) {
+	const n = 200000
+	c := &fileCache{entries: make(map[string]*list.Element)}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for i := 0; i < n; i++ {
+		digest := sha256.Sum256([]byte(fmt.Sprint(i)))
+		key := hex.EncodeToString(digest[:])
+		c.entries[key] = c.lru.PushFront(&fileEntry{key: key, size: 100 << 10})
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	perEntry := float64(after.HeapAlloc-before.HeapAlloc) / n
+	t.Logf("index of %d entries: %.1f MiB, %.0f bytes per entry", n, float64(after.HeapAlloc-before.HeapAlloc)/(1<<20), perEntry)
+	if perEntry > 1024 {
+		t.Fatalf("index costs %.0f bytes per entry", perEntry)
+	}
+	runtime.KeepAlive(c)
 }

@@ -30,7 +30,7 @@ func TestFileCacheStillChecksPolicyDeletionAndMaskReplacement(t *testing.T) {
 	defer policy.Close()
 	h := setupTestHandler(&config.Config{})
 	var err error
-	h.files, err = newFileCache(t.TempDir(), 8<<20)
+	h.files, err = newFileCache(t.TempDir(), 8<<20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestFileCacheStillChecksPolicyDeletionAndMaskReplacement(t *testing.T) {
 func TestFileCacheWarmGrantStillChecksRevocationAndSession(t *testing.T) {
 	h, codec, claim, state := grantTestHandler(t)
 	var err error
-	h.files, err = newFileCache(t.TempDir(), 8<<20)
+	h.files, err = newFileCache(t.TempDir(), 8<<20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

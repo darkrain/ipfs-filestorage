@@ -67,6 +67,8 @@ type IPFSConfig struct {
 	ManifestCacheBytes int
 	// Disposable disk cache of completed immutable file reads; zero disables it.
 	FileCacheBytes int64
+	// FileCacheMaxEntries caps the files in that cache (default 4096).
+	FileCacheMaxEntries int
 }
 
 type APIConfig struct {
@@ -288,10 +290,11 @@ func Load() *Config {
 			Port: getEnv("SERVER_PORT", "3000"),
 		},
 		IPFS: IPFSConfig{
-			LocalURL:           getEnv("IPFS_URL", "http://localhost:5001"),
-			ClusterNodes:       getEnvSlice("CLUSTER_NODES", []string{"http://localhost:5001"}),
-			ManifestCacheBytes: getEnvInt("IPFS_MANIFEST_CACHE_BYTES", 8<<20),
-			FileCacheBytes:     int64(getEnvInt("IPFS_FILE_CACHE_BYTES", 0)),
+			LocalURL:            getEnv("IPFS_URL", "http://localhost:5001"),
+			ClusterNodes:        getEnvSlice("CLUSTER_NODES", []string{"http://localhost:5001"}),
+			ManifestCacheBytes:  getEnvInt("IPFS_MANIFEST_CACHE_BYTES", 8<<20),
+			FileCacheBytes:      int64(getEnvInt("IPFS_FILE_CACHE_BYTES", 0)),
+			FileCacheMaxEntries: getEnvInt("IPFS_FILE_CACHE_MAX_ENTRIES", 4096),
 		},
 		API: APIConfig{
 			Keys: getEnvSlice("API_KEYS", []string{}),

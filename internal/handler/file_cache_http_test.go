@@ -21,7 +21,7 @@ func TestCachedProtectedFileHTTPFramingAndSniffing(t *testing.T) {
 		t.Run(contentType, func(t *testing.T) {
 			h, codec, claim, _ := grantTestHandler(t)
 			var err error
-			h.files, err = newFileCache(t.TempDir(), 8<<20)
+			h.files, err = newFileCache(t.TempDir(), 8<<20, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

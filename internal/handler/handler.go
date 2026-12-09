@@ -82,7 +82,7 @@ func NewHandler(cfg *config.Config) *Handler {
 	if err != nil {
 		log.Printf("[STORAGE] variant overrides unavailable: %v", err)
 	}
-	files, err := newFileCache(filepath.Join(filepath.Dir(cfg.Unpin.StorePath), "file-cache"), cfg.IPFS.FileCacheBytes)
+	files, err := newFileCache(filepath.Join(filepath.Dir(cfg.Unpin.StorePath), "file-cache"), cfg.IPFS.FileCacheBytes, cfg.IPFS.FileCacheMaxEntries)
 	if err != nil {
 		log.Printf("[STORAGE] file cache unavailable: %v", err)
 	}
