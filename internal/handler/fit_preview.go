@@ -26,13 +26,13 @@ func (h *Handler) configuredPreview(variant string) (config.ImageVariant, bool) 
 	return config.ImageVariant{}, false
 }
 
-// ensureConfiguredPreview generates a rendition once for both existing and new
-// bundles. The IPFS CID is persisted on the instance's data volume, alongside
-// the existing variant overrides, so restarts do not trigger recomputation.
 // fitPreviewDrawTimeout bounds one drawing of a configured preview, which no
 // longer ends with the request that started it.
 const fitPreviewDrawTimeout = 60 * time.Second
 
+// ensureConfiguredPreview generates a rendition once for both existing and new
+// bundles. The IPFS CID is persisted on the instance's data volume, alongside
+// the existing variant overrides, so restarts do not trigger recomputation.
 func (h *Handler) ensureConfiguredPreview(ctx context.Context, cid string, manifest bundle.Manifest, variant, sourceVariant string, crop *deliveryCrop) (string, error) {
 	size, ok := h.configuredPreview(variant)
 	if !ok {
