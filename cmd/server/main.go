@@ -60,9 +60,10 @@ func main() {
 				NegativeTTL: cfg.Auth.HTTPCacheNegativeTTL,
 				MaxEntries:  cfg.Auth.HTTPCacheMaxEntries,
 			},
+			lua.VMPool{Size: cfg.Auth.LuaPoolSize},
 		)
-		log.Printf("[AUTH] Lua script configured (timeout=%dms, maxMemory=%dMB)",
-			cfg.Auth.LuaTimeoutMs, cfg.Auth.LuaMaxMemoryMB)
+		log.Printf("[AUTH] Lua script configured (timeout=%dms, maxMemory=%dMB, pool=%d)",
+			cfg.Auth.LuaTimeoutMs, cfg.Auth.LuaMaxMemoryMB, cfg.Auth.LuaPoolSize)
 		if cfg.Auth.HTTPCacheTTL > 0 || cfg.Auth.HTTPCacheNegativeTTL > 0 {
 			log.Printf("[AUTH] Lua request.get cache on (ttl=%s, negativeTTL=%s, maxEntries=%d)",
 				cfg.Auth.HTTPCacheTTL, cfg.Auth.HTTPCacheNegativeTTL, cfg.Auth.HTTPCacheMaxEntries)

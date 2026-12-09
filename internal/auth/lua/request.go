@@ -16,7 +16,9 @@ import (
 // registerRequestLib exposes request.get/post/put/del inside the Lua VM.
 // All HTTP requests are validated for SSRF protection — private IPs and
 // cloud metadata endpoints are blocked.
-func (p *Provider) registerRequestLib(L *lua.LState, upstream *upstreamFailure) {
+// upstream names where the current authorization keeps its failed calls; a
+// pooled VM serves one authorization at a time and swaps it per request.
+func (p *Provider) registerRequestLib(L *lua.LState, upstream func() *upstreamFailure) {
 	mod := L.NewTable()
 
 	methods := []struct {
@@ -44,13 +46,13 @@ func (p *Provider) registerRequestLib(L *lua.LState, upstream *upstreamFailure) 
 
 			resp, err := p.doRequest(L.Context(), method, rawURL, opts)
 			if err != nil {
-				upstream.note(err)
+				upstream().note(err)
 				L.Push(lua.LNil)
 				L.Push(lua.LString(err.Error()))
 				return 2
 			}
 			if resp.status >= http.StatusInternalServerError {
-				upstream.note(fmt.Errorf("%s %s answered HTTP %d", method, withoutQuery(rawURL), resp.status))
+				upstream().note(fmt.Errorf("%s %s answered HTTP %d", method, withoutQuery(rawURL), resp.status))
 			}
 			L.Push(respToTable(L, resp))
 			return 1
@@ -230,7 +232,7 @@ var ErrUpstreamUnavailable = errors.New("auth upstream unavailable")
 type upstreamFailure struct{ err error }
 
 func (u *upstreamFailure) note(err error) {
-	if u.err != nil {
+	if u == nil || u.err != nil {
 		return
 	}
 	// A script may put a token in the address: the log gets the address

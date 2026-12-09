@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -252,6 +253,9 @@ type AuthConfig struct {
 	HTTPCacheNegativeTTL time.Duration
 	// HTTPCacheMaxEntries bounds the cache (least recently used goes first).
 	HTTPCacheMaxEntries int
+	// LuaPoolSize is how many prepared Lua states wait between requests;
+	// 0 builds a new one per request. Default: GOMAXPROCS*4.
+	LuaPoolSize int
 }
 
 // MediaAccessConfig points to authenticated generator resources that decide
@@ -407,6 +411,7 @@ func Load() *Config {
 			HTTPCacheTTL:         getEnvDuration("AUTH_HTTP_CACHE_TTL", 0),
 			HTTPCacheNegativeTTL: getEnvDuration("AUTH_HTTP_CACHE_NEGATIVE_TTL", 0),
 			HTTPCacheMaxEntries:  getEnvInt("AUTH_HTTP_CACHE_MAX_ENTRIES", 10000),
+			LuaPoolSize:          clampInt(getEnvInt("AUTH_LUA_POOL_SIZE", runtime.GOMAXPROCS(0)*4), 0, 1024),
 		},
 		MediaAccess: MediaAccessConfig{
 			AllowUnmanaged: getEnvBool("MEDIA_ALLOW_UNMANAGED", false),

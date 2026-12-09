@@ -24,6 +24,8 @@ type Provider struct {
 	// cache answers request.get calls when HTTPCacheOptions enable it; nil
 	// sends every call upstream.
 	cache *responseCache
+	// vms keeps prepared Lua states between requests (VMPool).
+	vms *vmPool
 }
 
 // NewProvider creates a new Lua auth provider.
@@ -34,18 +36,22 @@ type Provider struct {
 //	NewProvider(script, timeoutMs, envWhitelist)
 //	NewProvider(script, timeoutMs, maxMemoryMB, envWhitelist)
 //	NewProvider(script, timeoutMs, maxMemoryMB, envWhitelist, HTTPCacheOptions{...})
+//	NewProvider(script, timeoutMs, maxMemoryMB, envWhitelist, HTTPCacheOptions{...}, VMPool{Size: n})
 func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 	if timeoutMs <= 0 {
 		timeoutMs = 3000
 	}
 	envWhitelist := map[string]string(nil)
 	cacheOptions := HTTPCacheOptions{}
+	poolSize := defaultVMPoolSize()
 	for _, arg := range args {
 		switch value := arg.(type) {
 		case map[string]string:
 			envWhitelist = value
 		case HTTPCacheOptions:
 			cacheOptions = value
+		case VMPool:
+			poolSize = value.Size
 		}
 	}
 	// Media arrives in parallel bursts. Keep their auth connections reusable.
@@ -65,6 +71,7 @@ func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 			Transport: transport,
 		},
 		cache: newResponseCache(cacheOptions),
+		vms:   newVMPool(poolSize),
 	}
 	if script != "" {
 		chunk, err := parse.Parse(strings.NewReader(script), "auth.lua")
@@ -97,58 +104,29 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	L := lua.NewState(lua.Options{
-		SkipOpenLibs: true,
-		// Keep the previous maximum stack capacity while avoiding the full
-		// allocation for every small authorization script. Each request still
-		// receives a fresh VM: globals and request data cannot cross sessions.
-		RegistrySize:        256,
-		RegistryMaxSize:     lua.RegistrySize,
-		MinimizeStackMemory: true,
-	})
-	defer L.Close()
-
+	v := p.vms.get(p)
+	L := v.L
+	upstream := &upstreamFailure{}
+	v.upstream = upstream
 	// VM will check context on every loop iteration and abort on cancel
 	L.SetContext(ctx)
-
-	// Open only safe standard libraries
-	for _, pair := range []struct {
-		name string
-		open lua.LGFunction
-	}{
-		{"base", lua.OpenBase},
-		{"math", lua.OpenMath},
-		{"string", lua.OpenString},
-		{"table", lua.OpenTable},
-	} {
-		L.Push(L.NewFunction(pair.open))
-		L.Push(lua.LString(pair.name))
-		L.Call(1, 0)
-	}
-
-	// Override dangerous base functions with no-ops
-	L.SetGlobal("dofile", L.NewFunction(func(L *lua.LState) int { return 0 }))
-	L.SetGlobal("loadfile", L.NewFunction(func(L *lua.LState) int { return 0 }))
-	L.SetGlobal("load", L.NewFunction(func(L *lua.LState) int {
-		L.RaiseError("load() is disabled in sandbox")
-		return 0
-	}))
-
-	// Register sandboxed libraries
-	upstream := &upstreamFailure{}
-	p.registerRequestLib(L, upstream)
-	registerJSONLib(L)
-	registerEnvLib(L, p.envWhitelist)
+	clean := false
+	defer func() {
+		L.RemoveContext()
+		v.upstream = nil
+		// A VM goes back to the pool only after a call that ended normally
+		// and left nothing behind (vm.reset); after an error, a timeout or
+		// a write outside its globals it is closed.
+		if clean && v.reset() {
+			p.vms.put(v)
+			return
+		}
+		L.Close()
+	}()
 
 	// Build req table and set as global
 	reqTable := buildReqTable(L, r)
 	L.SetGlobal("req", reqTable)
-
-	// Register modules in package.loaded so require() works
-	loaded := L.GetField(L.Get(lua.RegistryIndex), "_LOADED")
-	L.SetField(loaded, "request", L.GetGlobal("request"))
-	L.SetField(loaded, "json", L.GetGlobal("json"))
-	L.SetField(loaded, "env", L.GetGlobal("env"))
 
 	// Execute the script (defines authorize function)
 	L.Push(L.NewFunctionFromProto(p.proto))
@@ -156,6 +134,7 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 		log.Printf("[AUTH-LUA] Script parse error: %v", err)
 		return false, fmt.Errorf("lua script error: %w", err)
 	}
+	L.SetTop(0)
 
 	// Call authorize(req)
 	authFn := L.GetGlobal("authorize")
@@ -177,6 +156,7 @@ func (p *Provider) Authorize(ctx context.Context, r *http.Request) (bool, error)
 
 	result := L.Get(-1)
 	L.Pop(1)
+	clean = true
 
 	if result.Type() == lua.LTBool {
 		allowed := bool(result.(lua.LBool))
