@@ -55,9 +55,18 @@ func main() {
 			cfg.Auth.LuaTimeoutMs,
 			cfg.Auth.LuaMaxMemoryMB,
 			envWhitelist,
+			lua.HTTPCacheOptions{
+				TTL:         cfg.Auth.HTTPCacheTTL,
+				NegativeTTL: cfg.Auth.HTTPCacheNegativeTTL,
+				MaxEntries:  cfg.Auth.HTTPCacheMaxEntries,
+			},
 		)
 		log.Printf("[AUTH] Lua script configured (timeout=%dms, maxMemory=%dMB)",
 			cfg.Auth.LuaTimeoutMs, cfg.Auth.LuaMaxMemoryMB)
+		if cfg.Auth.HTTPCacheTTL > 0 || cfg.Auth.HTTPCacheNegativeTTL > 0 {
+			log.Printf("[AUTH] Lua request.get cache on (ttl=%s, negativeTTL=%s, maxEntries=%d)",
+				cfg.Auth.HTTPCacheTTL, cfg.Auth.HTTPCacheNegativeTTL, cfg.Auth.HTTPCacheMaxEntries)
+		}
 	} else {
 		log.Println("[AUTH] No Lua script configured — static API keys only")
 	}

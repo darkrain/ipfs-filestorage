@@ -244,6 +244,12 @@ type AuthConfig struct {
 	LuaEnvWhitelist string
 	// LuaMaxMemoryMB is the max VM memory in megabytes.
 	LuaMaxMemoryMB int
+	// HTTPCacheTTL keeps 2xx answers to the script's GET calls (0 = off).
+	HTTPCacheTTL time.Duration
+	// HTTPCacheNegativeTTL keeps 401/403 answers (0 = not cached).
+	HTTPCacheNegativeTTL time.Duration
+	// HTTPCacheMaxEntries bounds the cache (least recently used goes first).
+	HTTPCacheMaxEntries int
 }
 
 // MediaAccessConfig points to authenticated generator resources that decide
@@ -381,6 +387,10 @@ func Load() *Config {
 			LuaTimeoutMs:    getEnvInt("AUTH_LUA_TIMEOUT_MS", 3000),
 			LuaEnvWhitelist: getEnv("AUTH_LUA_ENV_WHITELIST", "AUTH_SERVICE_URL"),
 			LuaMaxMemoryMB:  getEnvInt("AUTH_LUA_MAX_MEMORY_MB", 32),
+
+			HTTPCacheTTL:         getEnvDuration("AUTH_HTTP_CACHE_TTL", 0),
+			HTTPCacheNegativeTTL: getEnvDuration("AUTH_HTTP_CACHE_NEGATIVE_TTL", 0),
+			HTTPCacheMaxEntries:  getEnvInt("AUTH_HTTP_CACHE_MAX_ENTRIES", 10000),
 		},
 		MediaAccess: MediaAccessConfig{
 			AllowUnmanaged: getEnvBool("MEDIA_ALLOW_UNMANAGED", false),

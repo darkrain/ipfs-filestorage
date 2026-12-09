@@ -134,7 +134,7 @@ func isPrivateIP(ip net.IP) bool {
 	return false
 }
 
-func (p *Provider) doRequest(ctx context.Context, method, rawURL string, opts *lua.LTable) (*http.Response, error) {
+func (p *Provider) doRequest(ctx context.Context, method, rawURL string, opts *lua.LTable) (*httpResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid url: %w", err)
@@ -153,20 +153,35 @@ func (p *Provider) doRequest(ctx context.Context, method, rawURL string, opts *l
 		req.ContentLength = int64(len(body))
 	}
 
-	return p.httpClient.Do(req)
+	// Only a bodiless GET is answered from the cache.
+	if p.cache != nil && method == http.MethodGet && req.Body == nil {
+		return p.cache.fetch(ctx, req, p.send)
+	}
+	return p.send(req)
 }
 
-func respToTable(L *lua.LState, resp *http.Response) *lua.LTable {
+// send performs the request and reads the whole answer.
+func (p *Provider) send(req *http.Request) (*httpResponse, error) {
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return &httpResponse{status: resp.StatusCode, body: body, header: resp.Header}, nil
+}
+
+func respToTable(L *lua.LState, resp *httpResponse) *lua.LTable {
 	t := L.NewTable()
 
-	L.SetField(t, "status", lua.LNumber(resp.StatusCode))
-
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	L.SetField(t, "body", lua.LString(string(body)))
+	L.SetField(t, "status", lua.LNumber(resp.status))
+	L.SetField(t, "body", lua.LString(string(resp.body)))
 
 	headers := L.NewTable()
-	for k, vs := range resp.Header {
+	for k, vs := range resp.header {
 		for _, v := range vs {
 			L.RawSet(headers, lua.LString(k), lua.LString(v))
 		}

@@ -21,6 +21,9 @@ type Provider struct {
 	httpClient   *http.Client
 	proto        *lua.FunctionProto
 	compileErr   error
+	// cache answers request.get calls when HTTPCacheOptions enable it; nil
+	// sends every call upstream.
+	cache *responseCache
 }
 
 // NewProvider creates a new Lua auth provider.
@@ -30,18 +33,24 @@ type Provider struct {
 //
 //	NewProvider(script, timeoutMs, envWhitelist)
 //	NewProvider(script, timeoutMs, maxMemoryMB, envWhitelist)
+//	NewProvider(script, timeoutMs, maxMemoryMB, envWhitelist, HTTPCacheOptions{...})
 func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 	if timeoutMs <= 0 {
 		timeoutMs = 3000
 	}
 	envWhitelist := map[string]string(nil)
+	cacheOptions := HTTPCacheOptions{}
 	for _, arg := range args {
-		if whitelist, ok := arg.(map[string]string); ok {
-			envWhitelist = whitelist
+		switch value := arg.(type) {
+		case map[string]string:
+			envWhitelist = value
+		case HTTPCacheOptions:
+			cacheOptions = value
 		}
 	}
-	// Media arrives in parallel bursts. Keep their auth connections reusable
-	// without caching authorization decisions or sharing Lua request state.
+	// Media arrives in parallel bursts. Keep their auth connections reusable.
+	// Lua request state is never shared; only upstream answers may be, and
+	// only when HTTPCacheOptions turn the cache on.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 64
 	transport.MaxIdleConnsPerHost = 32
@@ -53,6 +62,7 @@ func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 			Timeout:   time.Duration(timeoutMs) * time.Millisecond,
 			Transport: transport,
 		},
+		cache: newResponseCache(cacheOptions),
 	}
 	if script != "" {
 		chunk, err := parse.Parse(strings.NewReader(script), "auth.lua")
