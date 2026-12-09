@@ -43,6 +43,9 @@ func TestCORS(t *testing.T) {
 	if got := rr.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type,X-API-Key" {
 		t.Fatalf("expected headers Content-Type,X-API-Key, got %s", got)
 	}
+	if got := rr.Header().Get("Access-Control-Expose-Headers"); got != "X-Media-Delivery" {
+		t.Fatalf("expected X-Media-Delivery exposed, got %q", got)
+	}
 }
 
 func TestCORSSeveralOriginsReturnsRequestOrigin(t *testing.T) {

@@ -61,6 +61,9 @@ func TestGrantDownloadsProtectedBytesWithoutPolicyResolver(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "private, no-store" {
 			t.Fatal("capability response was publicly cacheable")
 		}
+		if got := w.Header().Get(MediaDeliveryHeader); got != "blur" {
+			t.Fatalf("%s: %s = %q, want blur", suffix, MediaDeliveryHeader, got)
+		}
 	}
 	if state.checks != 4 {
 		t.Fatal("downloads did not check online revoke state")
@@ -134,5 +137,25 @@ func TestExpiredGrantHasRefreshCodeAndVideoPosterDoesNotAuthorizeStream(t *testi
 	suffix := playlistAuthSuffix(url.Values{"token": {"session"}, "grant": {grant}})
 	if !strings.Contains(suffix, "grant=") {
 		t.Fatal("HLS children lost the grant")
+	}
+}
+
+// The web app keeps in the browser only what was given in full: the header
+// says so, and a picture the policy blurred says blur (see the test above).
+func TestGrantNamesFullDelivery(t *testing.T) {
+	h, codec, claim, _ := grantTestHandler(t)
+	claim.Mode = "original"
+	grant, err := codec.Seal(claim, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("GET", "/file/link/55?token=session&grant="+url.QueryEscape(grant), nil)
+	w := httptest.NewRecorder()
+	h.HandleFileLink(w, request)
+	if w.Code != 200 || w.Body.String() != "secret-original" {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get(MediaDeliveryHeader); got != "original" {
+		t.Fatalf("%s = %q, want original", MediaDeliveryHeader, got)
 	}
 }

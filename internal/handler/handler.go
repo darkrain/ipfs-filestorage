@@ -563,6 +563,7 @@ func (h *Handler) HandleFileLink(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, cid string, parts []string, decision mediaDeliveryDecision) {
 	ctx := r.Context()
+	setMediaDeliveryHeader(w, decision)
 
 	manifest, err := h.readManifest(ctx, cid)
 	if err != nil {

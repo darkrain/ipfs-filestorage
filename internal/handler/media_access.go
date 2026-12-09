@@ -421,6 +421,21 @@ func (h *Handler) resolveMediaDeliveryLink(r *http.Request, mediaLink string) (m
 	return h.mediaAccess.ResolveLink(r.Context(), r, mediaLink)
 }
 
+// MediaDeliveryHeader names what a managed picture's viewer was given:
+// "original", or the "blur" / "blur_faces" the policy put in its place. The
+// same address can give either, as the viewer's access changes. The web app
+// keeps pictures in the browser for a day (webapp perf/media-browser-cache)
+// and keeps only those given in full: a picture blurred for want of access
+// is asked again, so access bought later shows at once. The CORS middleware
+// exposes the header to the page's scripts.
+const MediaDeliveryHeader = "X-Media-Delivery"
+
+func setMediaDeliveryHeader(w http.ResponseWriter, decision mediaDeliveryDecision) {
+	if decision.Managed && decision.Mode != "" {
+		w.Header().Set(MediaDeliveryHeader, string(decision.Mode))
+	}
+}
+
 // protectedMediaCacheControl keeps every answer out of shared caches: an
 // unmanaged file is a chat or support attachment, private to its thread even
 // though the policy does not govern it.
