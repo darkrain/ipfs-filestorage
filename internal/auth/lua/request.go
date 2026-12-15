@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/borg001/ipfs-filestorage/auth"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -226,7 +227,7 @@ func (r *luaStringReader) Close() error {
 // made failed: a timeout, a refused connection or a 5xx answer. The session
 // was never checked, so the refusal is an outage and not a verdict on the
 // credential.
-var ErrUpstreamUnavailable = errors.New("auth upstream unavailable")
+var ErrUpstreamUnavailable = auth.ErrUpstreamUnavailable
 
 // upstreamFailure keeps the first failed call of one authorization.
 type upstreamFailure struct{ err error }

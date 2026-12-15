@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/borg001/ipfs-filestorage/internal/auth/lua"
+	"github.com/borg001/ipfs-filestorage/auth"
 )
 
 type contextKey string
@@ -42,9 +42,9 @@ type MediaSessionOpener interface {
 
 // AuthMiddleware checks request authentication:
 // 1. Static API keys from API_KEYS env (always, default)
-// 2. Lua authorize() script if AUTH_LUA_SCRIPT is set (fallback)
-func AuthMiddleware(apiKeys []string, luaProvider *lua.Provider) func(http.Handler) http.Handler {
-	return AuthMiddlewareWithOptions(apiKeys, luaProvider, AuthOptions{})
+// 2. The configured request authorizer.
+func AuthMiddleware(apiKeys []string, authorizer auth.Authorizer) func(http.Handler) http.Handler {
+	return AuthMiddlewareWithOptions(apiKeys, authorizer, AuthOptions{})
 }
 
 // AuthMiddlewareWithOptions is AuthMiddleware with the token transports
@@ -56,7 +56,7 @@ func AuthMiddleware(apiKeys []string, luaProvider *lua.Provider) func(http.Handl
 // token on its own: the budget hashed the untrimmed header and the first
 // ?token=, while authentication also took ?access_token=, a trimmed header and
 // (in Lua) the last ?token=, so the same session uploaded without a limit.
-func AuthMiddlewareWithOptions(apiKeys []string, luaProvider *lua.Provider, options AuthOptions) func(http.Handler) http.Handler {
+func AuthMiddlewareWithOptions(apiKeys []string, authorizer auth.Authorizer, options AuthOptions) func(http.Handler) http.Handler {
 	validKeys := make(map[string]struct{}, len(apiKeys))
 	for _, k := range apiKeys {
 		if trimmed := strings.TrimSpace(k); trimmed != "" {
@@ -86,10 +86,9 @@ func AuthMiddlewareWithOptions(apiKeys []string, luaProvider *lua.Provider, opti
 				}
 			}
 
-			// 2. Check lua provider (if configured)
-			if luaProvider != nil && luaProvider.Enabled() {
-				ok, err := luaProvider.Authorize(r.Context(), r)
-				if errors.Is(err, lua.ErrUpstreamUnavailable) {
+			if authorizer != nil {
+				ok, err := authorizer.Authorize(r.Context(), r)
+				if errors.Is(err, auth.ErrUpstreamUnavailable) {
 					// The session service did not answer: the credential was
 					// not judged, so this is not a refusal. It used to be
 					// answered 403 like a bad token and left no trace.
@@ -99,7 +98,7 @@ func AuthMiddlewareWithOptions(apiKeys []string, luaProvider *lua.Provider, opti
 				}
 				if err != nil {
 					// Log details server-side only, return generic message to client
-					log.Printf("[AUTH] Lua error: %v", err)
+					log.Printf("[AUTH] authorization failed: %v", err)
 					writeAuthError(w, http.StatusUnauthorized, "Authentication failed")
 					return
 				}

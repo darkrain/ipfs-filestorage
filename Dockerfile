@@ -16,7 +16,8 @@ COPY go.sum ./
 RUN go mod download
 
 COPY . .
-RUN go build -mod=readonly -o /bin/server ./cmd/server/
+ARG SERVER_COMMAND=./cmd/server
+RUN go build -mod=readonly -o /bin/server "$SERVER_COMMAND"
 
 FROM builder AS test
 RUN go vet ./... && go test ./...
