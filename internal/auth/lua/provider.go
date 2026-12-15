@@ -85,7 +85,7 @@ func NewProvider(script string, timeoutMs int, args ...interface{}) *Provider {
 
 // Enabled returns true when a Lua script is configured.
 func (p *Provider) Enabled() bool {
-	return p.script != ""
+	return p != nil && p.script != ""
 }
 
 // Authorize runs the Lua script with the request data.
