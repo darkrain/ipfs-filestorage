@@ -19,6 +19,7 @@ const (
 	grantRedisPoolSize    = 64
 	grantRedisPoolTimeout = 200 * time.Millisecond
 	grantCheckTimeout     = 750 * time.Millisecond
+	grantPoolAttempts     = 4
 	grantStatsInterval    = 15 * time.Second
 )
 
@@ -31,6 +32,7 @@ type State struct {
 	prefix          string
 	checks          atomic.Uint64
 	checkDurationNs atomic.Uint64
+	poolRetries     atomic.Uint64
 	nextStatsAt     atomic.Int64
 }
 type Snapshot struct {
@@ -134,7 +136,14 @@ func (s *State) Check(ctx context.Context, c Claims) error {
 	ctx, cancel := context.WithTimeout(ctx, grantCheckTimeout)
 	defer cancel()
 	asset, file := AssetResource(c.AssetID), FileResource(c.SourceCID)
-	state, err := s.Snapshot(ctx, []string{asset, file})
+	resources := []string{asset, file}
+	state, err := s.Snapshot(ctx, resources)
+	// A pool timeout happens before Redis receives the command. Rejoin
+	// the pool queue while the check still has time to obtain a connection.
+	for attempt := 1; attempt < grantPoolAttempts && errors.Is(err, redis.ErrPoolTimeout) && ctx.Err() == nil; attempt++ {
+		s.poolRetries.Add(1)
+		state, err = s.Snapshot(ctx, resources)
+	}
 	s.reportCheck(started)
 	if err != nil {
 		return err
@@ -156,8 +165,8 @@ func (s *State) reportCheck(started time.Time) {
 		return
 	}
 	pool := s.client.PoolStats()
-	log.Printf("[MEDIA_GRANT_REDIS] checks=%d check_ns=%d pool_waits=%d pool_wait_ns=%d pool_timeouts=%d pending=%d connections=%d idle=%d",
-		checks, s.checkDurationNs.Load(), pool.WaitCount, pool.WaitDurationNs, pool.Timeouts,
+	log.Printf("[MEDIA_GRANT_REDIS] checks=%d check_ns=%d pool_waits=%d pool_wait_ns=%d pool_timeouts=%d pool_retries=%d pending=%d connections=%d idle=%d",
+		checks, s.checkDurationNs.Load(), pool.WaitCount, pool.WaitDurationNs, pool.Timeouts, s.poolRetries.Load(),
 		pool.PendingRequests, pool.TotalConns, pool.IdleConns)
 }
 

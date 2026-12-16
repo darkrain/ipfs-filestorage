@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -55,6 +56,62 @@ func TestGrantCheckCancelsStalledRedis(t *testing.T) {
 				t.Fatalf("timed out after %v, expected less than %v", elapsed, tt.wantMax)
 			}
 		})
+	}
+}
+
+func TestGrantCheckRetriesPoolTimeout(t *testing.T) {
+	address := os.Getenv("MEDIA_REDIS_TEST_URL")
+	if address == "" {
+		t.Skip("set MEDIA_REDIS_TEST_URL")
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := parsed.Query()
+	options.Set("pool_size", "1")
+	options.Set("pool_timeout", "100ms")
+	parsed.RawQuery = options.Encode()
+	namespace, err := randomVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := NewState(parsed.String(), namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	defer state.Close()
+	defer state.client.Del(ctx, state.prefix+"epoch")
+	if err := state.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := state.Snapshot(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := testClaims()
+	claims.Epoch = snapshot.Epoch
+	conn := state.client.Conn()
+	defer conn.Close()
+	if err := conn.Ping(ctx).Err(); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- state.Check(ctx, claims) }()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for state.client.PoolStats().Timeouts == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if state.client.PoolStats().Timeouts == 0 {
+		t.Fatal("check did not wait on the occupied pool")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil || state.poolRetries.Load() == 0 {
+		t.Fatalf("check did not recover after a pool timeout: %v", err)
 	}
 }
 
