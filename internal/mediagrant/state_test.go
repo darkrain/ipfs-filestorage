@@ -3,11 +3,60 @@ package mediagrant
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ipfs/go-cid"
+	"github.com/redis/go-redis/v9"
 )
+
+func TestGrantRedisPoolDefaults(t *testing.T) {
+	state, err := NewState("redis://127.0.0.1:6379/0", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { state.Close() })
+	opts := state.client.Options()
+	if opts.PoolSize != 64 || opts.PoolTimeout != 200*time.Millisecond || opts.MaxRetries != 0 || !opts.ContextTimeoutEnabled {
+		t.Fatalf("unexpected media grant Redis configuration: pool=%d wait=%v retries=%d contextTimeout=%v", opts.PoolSize, opts.PoolTimeout, opts.MaxRetries, opts.ContextTimeoutEnabled)
+	}
+}
+
+func TestGrantCheckCancelsStalledRedis(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		parent  time.Duration
+		wantMax time.Duration
+	}{
+		{"own budget", 5 * time.Second, 2 * time.Second},
+		{"shorter request budget", 100 * time.Millisecond, 700 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := redis.NewClient(&redis.Options{
+				Addr:                  "127.0.0.1:6379",
+				ContextTimeoutEnabled: true,
+				MaxRetries:            -1,
+				Dialer: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			})
+			t.Cleanup(func() { client.Close() })
+			state := &State{client: client, prefix: "media-grants:{test}:"}
+			ctx, cancel := context.WithTimeout(context.Background(), tt.parent)
+			defer cancel()
+			started := time.Now()
+			if err := state.Check(ctx, Claims{AssetID: 1}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("want a deadline error, got %v", err)
+			}
+			if elapsed := time.Since(started); elapsed >= tt.wantMax {
+				t.Fatalf("timed out after %v, expected less than %v", elapsed, tt.wantMax)
+			}
+		})
+	}
+}
 
 func TestRedisRevocationAndMutationRaces(t *testing.T) {
 	address := os.Getenv("MEDIA_REDIS_TEST_URL")

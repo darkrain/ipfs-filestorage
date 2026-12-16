@@ -6,11 +6,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ipfs/go-cid"
 	"github.com/redis/go-redis/v9"
+)
+
+const (
+	grantRedisPoolSize    = 64
+	grantRedisPoolTimeout = 200 * time.Millisecond
+	grantCheckTimeout     = 750 * time.Millisecond
+	grantStatsInterval    = 15 * time.Second
 )
 
 // State contains no access decisions. Versions only invalidate capabilities;
@@ -18,8 +27,11 @@ import (
 // This Redis database must use noeviction. Losing the epoch invalidates all
 // outstanding grants; a missing dependency is never treated as permission.
 type State struct {
-	client *redis.Client
-	prefix string
+	client          *redis.Client
+	prefix          string
+	checks          atomic.Uint64
+	checkDurationNs atomic.Uint64
+	nextStatsAt     atomic.Int64
 }
 type Snapshot struct {
 	Epoch    string
@@ -39,7 +51,15 @@ func NewState(redisURL, namespace string) (*State, error) {
 	options.DialTimeout = time.Second
 	options.ReadTimeout = time.Second
 	options.WriteTimeout = time.Second
-	options.MaxRetries = 0
+	if options.PoolSize == 0 {
+		options.PoolSize = grantRedisPoolSize
+	}
+	if options.PoolTimeout == 0 {
+		options.PoolTimeout = grantRedisPoolTimeout
+	}
+	// Zero selects the go-redis defaults, including three retries after a
+	// pool timeout. A media request holds a storage slot while it waits.
+	options.MaxRetries = -1
 	return &State{client: redis.NewClient(options), prefix: "media-grants:{" + namespace + "}:"}, nil
 }
 
@@ -110,8 +130,12 @@ func FileResource(value string) string {
 }
 
 func (s *State) Check(ctx context.Context, c Claims) error {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, grantCheckTimeout)
+	defer cancel()
 	asset, file := AssetResource(c.AssetID), FileResource(c.SourceCID)
 	state, err := s.Snapshot(ctx, []string{asset, file})
+	s.reportCheck(started)
 	if err != nil {
 		return err
 	}
@@ -119,6 +143,22 @@ func (s *State) Check(ctx context.Context, c Claims) error {
 		return ErrRevoked
 	}
 	return nil
+}
+
+// The check duration and the Redis client's own pool wait are cumulative.
+// Pool statistics also cover the less frequent writes on the same client.
+func (s *State) reportCheck(started time.Time) {
+	s.checkDurationNs.Add(uint64(time.Since(started)))
+	checks := s.checks.Add(1)
+	now := time.Now().UnixNano()
+	next := s.nextStatsAt.Load()
+	if now < next || !s.nextStatsAt.CompareAndSwap(next, now+int64(grantStatsInterval)) {
+		return
+	}
+	pool := s.client.PoolStats()
+	log.Printf("[MEDIA_GRANT_REDIS] checks=%d check_ns=%d pool_waits=%d pool_wait_ns=%d pool_timeouts=%d pending=%d connections=%d idle=%d",
+		checks, s.checkDurationNs.Load(), pool.WaitCount, pool.WaitDurationNs, pool.Timeouts,
+		pool.PendingRequests, pool.TotalConns, pool.IdleConns)
 }
 
 // Begin serializes changes to an immutable-resource registration. A guard has
